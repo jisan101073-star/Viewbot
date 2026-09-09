@@ -2,7 +2,8 @@ import os
 import asyncio
 import logging
 import time
-from telethon import TelegramClient, events
+import json
+from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
 
 # Logging Setup
@@ -21,6 +22,27 @@ last_post_time = 0
 waiting_users = set()
 bot_users = set()
 
+# Selected Groups File
+GROUPS_FILE = "selected_groups.json"
+
+def load_selected_groups():
+    if os.path.exists(GROUPS_FILE):
+        try:
+            with open(GROUPS_FILE, "r") as f:
+                return set(json.load(f))
+        except Exception:
+            return set()
+    return set()
+
+def save_selected_groups(groups_set):
+    try:
+        with open(GROUPS_FILE, "w") as f:
+            json.dump(list(groups_set), f)
+    except Exception as e:
+        logger.error(f"Failed to save groups: {e}")
+
+selected_groups = load_selected_groups()
+
 # Telethon Clients
 userbot = TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH)
 bot = TelegramClient('bot_session', API_ID, API_HASH)
@@ -29,34 +51,121 @@ bot = TelegramClient('bot_session', API_ID, API_HASH)
 async def start_handler(event):
     bot_users.add(event.sender_id)
     await event.reply(
-        "👋 **Telegram Broadcast Bot**\n\n"
-        "Commands:\n"
-        "• `/post` - Broadcast a message to all groups (1 hour cooldown)\n"
-        "• `/stats` - View bot statistics (Admin only)\n"
-        "• `/help` - Show help message"
+        "🏴‍☠️ **Welcome to JisanV1_Bot!** 🩸\n\n"
+        "👑 *The official View & Engagement automation bot by Jisan Brand.*\n\n"
+        "⚡ **Available Commands:**\n"
+        "• `/post` — Broadcast message to your target groups (1 hour cooldown)\n"
+        "• `/groups` — Select/Manage target groups for broadcast\n"
+        "• `/stats` — View total bot active users (Admin only)\n"
+        "• `/help` — How to use this bot\n\n"
+        "🎯 Send `/groups` first to select your target groups!"
     )
 
 @bot.on(events.NewMessage(pattern=r'^/help'))
 async def help_handler(event):
+    bot_users.add(event.sender_id)
     await event.reply(
-        "📚 **Help & Instructions**\n\n"
-        "1. Send `/post` to start broadcasting.\n"
-        "2. If 1 hour cooldown is clear, send your message (text, image, or video).\n"
-        "3. The bot will automatically post it to all joined groups."
+        "📚 **Help & Instructions** ⚔️\n\n"
+        "1. First, send `/groups` to select which groups to target.\n"
+        "2. Click on the group buttons to turn them **✅ ON** or **❌ OFF**.\n"
+        "3. Send `/post` command to initiate broadcast.\n"
+        "4. Send your content (Text, Photo, or Video) to push to target groups."
     )
+
+@bot.on(events.NewMessage(pattern=r'^/groups'))
+async def groups_manager(event):
+    if event.sender_id != ADMIN_ID:
+        await event.reply("❌ **Unauthorized Access! Only Admin can manage target groups.**")
+        return
+
+    msg = await event.reply("⏳ **Fetching joined groups from Userbot...**")
+    try:
+        dialogs = await userbot.get_dialogs()
+        group_dialogs = [d for d in dialogs if d.is_group]
+
+        if not group_dialogs:
+            await msg.edit("❌ **No groups found in your Userbot account!**")
+            return
+
+        buttons = []
+        for g in group_dialogs:
+            is_active = g.id in selected_groups
+            status_symbol = "✅" if is_active else "❌"
+            button_text = f"{status_symbol} {g.title[:25]}"
+            buttons.append([Button.inline(button_text, data=f"toggle_{g.id}")])
+
+        buttons.append([Button.inline("💾 Save & Close", data="close_groups")])
+
+        await msg.edit(
+            "⚙️ **Target Group Selection** ⚔️\n\n"
+            "Click a button to toggle target status:\n"
+            "• **✅** = Post will be sent here\n"
+            "• **❌** = Post will NOT be sent here",
+            buttons=buttons
+        )
+
+    except Exception as e:
+        logger.error(f"Error fetching groups: {str(e)}")
+        await msg.edit(f"❌ **Error fetching groups:** `{str(e)[:100]}`")
+
+@bot.on(events.CallbackQuery(pattern=r'^toggle_(-?\d+)'))
+async def toggle_group_callback(event):
+    if event.sender_id != ADMIN_ID:
+        await event.answer("❌ Admin only action!", alert=True)
+        return
+
+    group_id = int(event.data_match.group(1))
+
+    if group_id in selected_groups:
+        selected_groups.remove(group_id)
+    else:
+        selected_groups.add(group_id)
+
+    save_selected_groups(selected_groups)
+
+    # Refresh keyboard
+    try:
+        dialogs = await userbot.get_dialogs()
+        group_dialogs = [d for d in dialogs if d.is_group]
+
+        buttons = []
+        for g in group_dialogs:
+            is_active = g.id in selected_groups
+            status_symbol = "✅" if is_active else "❌"
+            button_text = f"{status_symbol} {g.title[:25]}"
+            buttons.append([Button.inline(button_text, data=f"toggle_{g.id}")])
+
+        buttons.append([Button.inline("💾 Save & Close", data="close_groups")])
+
+        await event.edit("⚙️ **Target Group Selection** ⚔️\n\nClick a button to toggle target status:", buttons=buttons)
+        await event.answer("Updated!")
+    except Exception as e:
+        logger.error(f"Failed to update keyboard: {e}")
+
+@bot.on(events.CallbackQuery(pattern=r'^close_groups$'))
+async def close_groups_callback(event):
+    await event.edit(f"✅ **Target Groups Saved!**\n\n🎯 Total selected groups: `{len(selected_groups)}`\n\nYou can now run `/post` to broadcast.")
 
 @bot.on(events.NewMessage(pattern=r'^/stats'))
 async def stats_handler(event):
     if event.sender_id != ADMIN_ID:
-        await event.reply("❌ Unauthorized. Admin only.")
+        await event.reply("❌ **Unauthorized Access! Admin command only.**")
         return
-    await event.reply(f"📊 **Bot Statistics**\n\n• Total unique users: `{len(bot_users)}`")
+    await event.reply(
+        f"📊 **JisanV1 Engine Statistics** 💀\n\n"
+        f"👥 Total unique bot users: `{len(bot_users)}`\n"
+        f"🎯 Active target groups set: `{len(selected_groups)}`"
+    )
 
 @bot.on(events.NewMessage(pattern=r'^/post'))
 async def post_handler(event):
     global last_post_time
     user_id = event.sender_id
     bot_users.add(user_id)
+
+    if not selected_groups:
+        await event.reply("❌ **No target groups selected!**\n\nPlease run `/groups` first to select where you want to broadcast.")
+        return
 
     current_time = time.time()
     elapsed = current_time - last_post_time
@@ -65,11 +174,11 @@ async def post_handler(event):
     if elapsed < COOLDOWN_TIME:
         remaining = int(COOLDOWN_TIME - elapsed)
         mins, secs = remaining // 60, remaining % 60
-        await event.reply(f"⏳ **Cooldown Active!**\n\nPlease wait **{mins}m {secs}s** before next broadcast.")
+        await event.reply(f"⏳ **Cooldown Active!** ☠️\n\nPlease wait **{mins}m {secs}s** before next broadcast.")
         return
 
     waiting_users.add(user_id)
-    await event.reply("📨 **Ready to Broadcast**\n\nPlease send or forward the message (text, photo, video) you want to broadcast now:")
+    await event.reply(f"📨 **Ready for Broadcast Execution** ⚔️\n\n🎯 Target Groups: **{len(selected_groups)}**\nSend/forward your message (Text, Photo, or Video) now:")
 
 @bot.on(events.NewMessage)
 async def content_handler(event):
@@ -81,45 +190,36 @@ async def content_handler(event):
             return
 
         waiting_users.remove(user_id)
-        processing_msg = await event.reply("⏳ Processing... Broadcasting to all groups...")
+        processing_msg = await event.reply("⏳ **Processing... Initiating targeted broadcast...** 💣")
 
-        try:
-            dialogs = await userbot.get_dialogs()
-            group_dialogs = [d for d in dialogs if d.is_group]
+        success_count = 0
+        failed_count = 0
 
-            success_count = 0
-            failed_count = 0
+        for group_id in list(selected_groups):
+            try:
+                await userbot.send_message(group_id, event.message)
+                success_count += 1
+                await asyncio.sleep(2)  # Anti-spam interval
+            except Exception as e:
+                failed_count += 1
+                logger.error(f"Failed to post to group {group_id}: {str(e)}")
+                await asyncio.sleep(1)
 
-            for dialog in group_dialogs:
-                try:
-                    # Directly send the content using userbot
-                    await userbot.send_message(dialog.id, event.message)
-                    success_count += 1
-                    await asyncio.sleep(2)  # Anti-spam delay
-                except Exception as e:
-                    failed_count += 1
-                    logger.error(f"Failed to post to {dialog.title}: {str(e)}")
-                    await asyncio.sleep(1)
+        last_post_time = time.time()  # Reset cooldown timer
 
-            last_post_time = time.time()  # Update global timer
-
-            await processing_msg.edit(
-                f"✅ **Broadcast Complete**\n\n"
-                f"📊 Results:\n"
-                f"• **Successful**: {success_count} groups\n"
-                f"• **Failed**: {failed_count} groups\n\n"
-                f"⏱️ Next broadcast available in 1 hour."
-            )
-
-        except Exception as e:
-            logger.error(f"Broadcast error: {str(e)}")
-            await processing_msg.edit(f"❌ **Error:** `{str(e)[:100]}`")
+        await processing_msg.edit(
+            f"✅ **Targeted Broadcast Complete** 🩸\n\n"
+            f"📊 **Summary:**\n"
+            f"• **Successful**: {success_count} groups ⚡\n"
+            f"• **Failed**: {failed_count} groups ❌\n\n"
+            f"⏱️ Next broadcast system reset in 1 hour."
+        )
 
 async def main():
-    logger.info("Starting Telegram Userbot + Controller Bot...")
+    logger.info("Starting JisanV1 Engine (Telegram Userbot + Controller Bot)...")
     await userbot.start()
     await bot.start(bot_token=BOT_TOKEN)
-    logger.info("🚀 Both clients are active!")
+    logger.info("🚀 JisanV1 Engine is Online!")
     await asyncio.gather(
         userbot.run_until_disconnected(),
         bot.run_until_disconnected()
@@ -127,4 +227,3 @@ async def main():
 
 if __name__ == '__main__':
     asyncio.run(main())
-        
