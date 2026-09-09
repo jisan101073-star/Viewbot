@@ -5,6 +5,7 @@ import time
 import json
 from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
+from aiohttp import web
 
 # Logging Setup
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -46,6 +47,20 @@ selected_groups = load_selected_groups()
 # Telethon Clients
 userbot = TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH)
 bot = TelegramClient('bot_session', API_ID, API_HASH)
+
+# Dummy Web Server to satisfy Render Web Service Port check
+async def handle(request):
+    return web.Response(text="JisanV1 Engine is Alive!")
+
+async def start_dummy_server():
+    app = web.Application()
+    app.router.add_get('/', handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.environ.get("PORT", 8080))
+    site = web.TCPSite(runner, '0.0.0.0', port)
+    await site.start()
+    logger.info(f"Dummy Web Server running on port {port}")
 
 @bot.on(events.NewMessage(pattern=r'^/start'))
 async def start_handler(event):
@@ -123,7 +138,6 @@ async def toggle_group_callback(event):
 
     save_selected_groups(selected_groups)
 
-    # Refresh keyboard
     try:
         dialogs = await userbot.get_dialogs()
         group_dialogs = [d for d in dialogs if d.is_group]
@@ -170,7 +184,6 @@ async def post_handler(event):
     current_time = time.time()
     elapsed = current_time - last_post_time
 
-    # Global 1-Hour Cooldown Check
     if elapsed < COOLDOWN_TIME:
         remaining = int(COOLDOWN_TIME - elapsed)
         mins, secs = remaining // 60, remaining % 60
@@ -199,13 +212,13 @@ async def content_handler(event):
             try:
                 await userbot.send_message(group_id, event.message)
                 success_count += 1
-                await asyncio.sleep(2)  # Anti-spam interval
+                await asyncio.sleep(2)
             except Exception as e:
                 failed_count += 1
                 logger.error(f"Failed to post to group {group_id}: {str(e)}")
                 await asyncio.sleep(1)
 
-        last_post_time = time.time()  # Reset cooldown timer
+        last_post_time = time.time()
 
         await processing_msg.edit(
             f"✅ **Targeted Broadcast Complete** 🩸\n\n"
@@ -217,6 +230,7 @@ async def content_handler(event):
 
 async def main():
     logger.info("Starting JisanV1 Engine (Telegram Userbot + Controller Bot)...")
+    await start_dummy_server()
     await userbot.start()
     await bot.start(bot_token=BOT_TOKEN)
     logger.info("🚀 JisanV1 Engine is Online!")
@@ -227,3 +241,4 @@ async def main():
 
 if __name__ == '__main__':
     asyncio.run(main())
+            
