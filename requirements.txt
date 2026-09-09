@@ -1,4 +1,2 @@
-pyrogram
-tgcrypto
-flask
-python-dotenv
+Telethon
+cryptg
