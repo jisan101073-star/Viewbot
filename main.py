@@ -1,168 +1,130 @@
 import os
-import random
-import logging
 import asyncio
-from threading import Thread
-from flask import Flask
-from pyrogram import Client, filters, idle
-from dotenv import load_dotenv
+import logging
+import time
+from telethon import TelegramClient, events
+from telethon.sessions import StringSession
 
-# 🔥 Python 3.14 & Pyrogram Event Loop Fix
-loop = asyncio.new_event_loop()
-asyncio.set_event_loop(loop)
-
-load_dotenv()
-logging.basicConfig(level=logging.INFO)
+# Logging Setup
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-# Render-er 24/7 active rakhar jonno Flask Server
-app_flask = Flask(__name__)
-@app_flask.route('/')
-def home():
-    return "Telegram View Bot is running perfectly! 🚀"
+# Environment Variables
+API_ID = int(os.environ.get("API_ID"))
+API_HASH = os.environ.get("API_HASH")
+SESSION_STRING = os.environ.get("SESSION_STRING")
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
+ADMIN_ID = int(os.environ.get("ADMIN_ID"))
 
-def run_server():
-    port = int(os.environ.get("PORT", 8080))
-    app_flask.run(host='0.0.0.0', port=port)
+COOLDOWN_TIME = 3600  # 1 hour in seconds
+last_post_time = 0
+waiting_users = set()
+bot_users = set()
 
-def get_sessions():
-    sessions = []
-    for i in range(1, 50):
-        session = os.getenv(f"SESSION_STRING_{i}")
-        if session:
-            sessions.append(session)
-    return sessions
+# Telethon Clients
+userbot = TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH)
+bot = TelegramClient('bot_session', API_ID, API_HASH)
 
-async def view_post(client, chat_id, message_id):
-    try:
-        await client.get_messages(chat_id, message_id)
-        return True
-    except Exception as e:
-        logger.error(f"Error viewing message: {e}")
-        return False
+@bot.on(events.NewMessage(pattern=r'^/start'))
+async def start_handler(event):
+    bot_users.add(event.sender_id)
+    await event.reply(
+        "👋 **Telegram Broadcast Bot**\n\n"
+        "Commands:\n"
+        "• `/post` - Broadcast a message to all groups (1 hour cooldown)\n"
+        "• `/stats` - View bot statistics (Admin only)\n"
+        "• `/help` - Show help message"
+    )
 
-def setup_handlers(app, sessions_clients):
-    @app.on_message(filters.command("start") & filters.private)
-    async def handle_start(client, message):
-        username = message.from_user.username or "User"
-        welcome_text = (
-            "╭━━━━━━━━━━━━━━━━━━━━╮\n"
-            "✨ **WELCOME TO VIEW BOT**\n"
-            "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
-            f"👋 Hello, @{username}\n\n"
-            "💎 Plan      : `FREE`\n"
-            "🪙 Credits   : `0`\n"
-            "📦 Orders    : `Active`\n"
-            "🟢 Status    : `Online`\n\n"
-            "📌 **Available Commands:**\n"
-            "🔹 `/view [Link] [Amount]`\n"
-            "🔹 `/stats`\n\n"
-            "Choose a command to start! 👇"
-        )
-        await message.reply(welcome_text)
+@bot.on(events.NewMessage(pattern=r'^/help'))
+async def help_handler(event):
+    await event.reply(
+        "📚 **Help & Instructions**\n\n"
+        "1. Send `/post` to start broadcasting.\n"
+        "2. If 1 hour cooldown is clear, send your message (text, image, or video).\n"
+        "3. The bot will automatically post it to all joined groups."
+    )
 
-    @app.on_message(filters.command("stats") & filters.private)
-    async def handle_stats(client, message):
-        total_accounts = len(sessions_clients)
-        stats_text = (
-            "╭━━━ 📊 **MY DASHBOARD** ━━━╮\n\n"
-            f"👤 User: @{message.from_user.username or 'Admin'}\n"
-            f"🆔 ID: `{message.from_user.id}`\n\n"
-            f"🤖 Active View Sessions: `{total_accounts}` ta\n"
-            "🟢 Bot Status: `Running 24/7`\n"
-            "╰━━━━━━━━━━━━━━━━━━━━━━╯"
-        )
-        await message.reply(stats_text)
+@bot.on(events.NewMessage(pattern=r'^/stats'))
+async def stats_handler(event):
+    if event.sender_id != ADMIN_ID:
+        await event.reply("❌ Unauthorized. Admin only.")
+        return
+    await event.reply(f"📊 **Bot Statistics**\n\n• Total unique users: `{len(bot_users)}`")
 
-    @app.on_message(filters.command("view") & filters.private)
-    async def handle_view_command(client, message):
-        args = message.text.split()
-        if len(args) < 2:
-            await message.reply("❌ **Format:** `/view [Post_Link] [Amount]`")
-            return
-        
-        link = args[1]
-        if "t.me/" not in link:
-            await message.reply("⚠️ Sothik Telegram post link din!")
-            return
-        
-        requested_amount = None
-        if len(args) >= 3 and args[2].isdigit():
-            requested_amount = int(args[2])
+@bot.on(events.NewMessage(pattern=r'^/post'))
+async def post_handler(event):
+    global last_post_time
+    user_id = event.sender_id
+    bot_users.add(user_id)
 
-        try:
-            parts = link.split("/")
-            chat_id = parts[-2]
-            message_id = int(parts[-1])
-            
-            total_available = len(sessions_clients)
-            use_count = total_available
-            if requested_amount and requested_amount < total_available:
-                use_count = requested_amount
+    current_time = time.time()
+    elapsed = current_time - last_post_time
 
-            await message.reply(f"🚀 **{use_count}** ti account theke view pathano shuru hocche...")
-            
-            tasks = []
-            for i in range(use_count):
-                sess_client = sessions_clients[i]
-                await asyncio.sleep(random.uniform(0.1, 0.3))
-                tasks.append(view_post(sess_client, chat_id, message_id))
-            
-            results = await asyncio.gather(*tasks)
-            success_count = sum(1 for r in results if r)
-            
-            await message.reply(f"✅ **Success!** Total `{success_count}` ta view add hoiche.")
-            
-        except Exception as e:
-            await message.reply(f"❌ Error: `{str(e)}`")
-
-async def start_bot():
-    Thread(target=run_server, daemon=True).start()
-    
-    sessions = get_sessions()
-    if not sessions:
-        logger.warning("No SESSION_STRING found!")
+    # Global 1-Hour Cooldown Check
+    if elapsed < COOLDOWN_TIME:
+        remaining = int(COOLDOWN_TIME - elapsed)
+        mins, secs = remaining // 60, remaining % 60
+        await event.reply(f"⏳ **Cooldown Active!**\n\nPlease wait **{mins}m {secs}s** before next broadcast.")
         return
 
-    sessions_clients = []
-    api_id = int(os.environ.get("API_ID", 0))
-    api_hash = os.environ.get("API_HASH", "")
-    
-    main_app = Client(
-        name="main_session",
-        api_id=api_id,
-        api_hash=api_hash,
-        session_string=sessions[0],
-        in_memory=True
-    )
-    
-    await main_app.start()
-    sessions_clients.append(main_app)
-    setup_handlers(main_app, sessions_clients)
-    logger.info("Main Pyrogram session started.")
+    waiting_users.add(user_id)
+    await event.reply("📨 **Ready to Broadcast**\n\nPlease send or forward the message (text, photo, video) you want to broadcast now:")
 
-    for session in sessions[1:]:
+@bot.on(events.NewMessage)
+async def content_handler(event):
+    global last_post_time
+    user_id = event.sender_id
+
+    if user_id in waiting_users:
+        if event.text and event.text.startswith('/'):
+            return
+
+        waiting_users.remove(user_id)
+        processing_msg = await event.reply("⏳ Processing... Broadcasting to all groups...")
+
         try:
-            app = Client(
-                name=f"session_{random.randint(1000,9999)}",
-                api_id=api_id,
-                api_hash=api_hash,
-                session_string=session,
-                in_memory=True
+            dialogs = await userbot.get_dialogs()
+            group_dialogs = [d for d in dialogs if d.is_group]
+
+            success_count = 0
+            failed_count = 0
+
+            for dialog in group_dialogs:
+                try:
+                    # Directly send the content using userbot
+                    await userbot.send_message(dialog.id, event.message)
+                    success_count += 1
+                    await asyncio.sleep(2)  # Anti-spam delay
+                except Exception as e:
+                    failed_count += 1
+                    logger.error(f"Failed to post to {dialog.title}: {str(e)}")
+                    await asyncio.sleep(1)
+
+            last_post_time = time.time()  # Update global timer
+
+            await processing_msg.edit(
+                f"✅ **Broadcast Complete**\n\n"
+                f"📊 Results:\n"
+                f"• **Successful**: {success_count} groups\n"
+                f"• **Failed**: {failed_count} groups\n\n"
+                f"⏱️ Next broadcast available in 1 hour."
             )
-            await app.start()
-            sessions_clients.append(app)
+
         except Exception as e:
-            logger.error(f"Extra session error: {e}")
+            logger.error(f"Broadcast error: {str(e)}")
+            await processing_msg.edit(f"❌ **Error:** `{str(e)[:100]}`")
 
-    logger.info("All view bot sessions are running successfully!")
-    await idle()
-    
-    for c in sessions_clients:
-        await c.stop()
+async def main():
+    logger.info("Starting Telegram Userbot + Controller Bot...")
+    await userbot.start()
+    await bot.start(bot_token=BOT_TOKEN)
+    logger.info("🚀 Both clients are active!")
+    await asyncio.gather(
+        userbot.run_until_disconnected(),
+        bot.run_until_disconnected()
+    )
 
-if __name__ == "__main__":
-    try:
-        loop.run_until_complete(start_bot())
-    except (KeyboardInterrupt, SystemExit):
-        logger.info("Bot stopped.")
+if __name__ == '__main__':
+    asyncio.run(main())
+        
